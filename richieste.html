@@ -43,6 +43,13 @@ table.avail td { padding: 5px 6px; border-bottom: 1px solid #eee; vertical-align
 table.avail tr:last-child td { border-bottom: none; }
 table.avail tr:nth-child(odd) td { background: #fafafa; }
 table.avail tr.disabled td { opacity: .4; pointer-events: none; }
+/* Giorni non toccati = come l'orario fisso; quelli cambiati sono evidenziati */
+table.avail tr:not(.toccato) input.t:not(:disabled) { color: #999; }
+table.avail tr.toccato td { background: #eaf2ff; }
+.giorno-stato { display: block; font-size: .7rem; font-weight: 400; color: #999; white-space: nowrap; }
+tr.toccato .giorno-stato { color: #1a5fd0; cursor: pointer; text-decoration: underline; }
+.nota-fisso { background: #f0f4ff; border-left: 4px solid #4285f4; border-radius: 5px;
+  padding: 9px 12px; font-size: .84rem; color: #1c253a; margin-bottom: 12px; }
 
 .day-label { font-weight: 600; font-size: .85rem; min-width: 36px; }
 .chk-cell { text-align: center; }
@@ -143,6 +150,8 @@ table.storico tr:last-child td { border-bottom: none; }
       </label>
 
       <!-- Griglia giorni -->
+      <div class="nota-fisso">Compila <strong>solo i giorni che cambiano</strong>.
+        I giorni che non tocchi restano come il tuo orario fisso di sempre.</div>
       <div class="grid-scroll">
       <table class="avail" id="tblGrid">
         <thead>
@@ -301,14 +310,42 @@ function cambiaUtente() {
 }
 
 // ── Griglia giorni ─────────────────────────────────────────
+// tocc[i] = 1 se il dipendente ha cambiato quel giorno. Solo quei giorni vengono
+// applicati: gli altri restano come la sua disponibilità fissa (10/11/2026).
+let tocc = [0,0,0,0,0,0,0];
+
 function buildGrid() {
   const tbody = document.getElementById("gridBody");
   tbody.innerHTML = "";
+  tocc = [0,0,0,0,0,0,0];
   for (let i = 0; i < 7; i++) {
     const tr = document.createElement("tr");
     tr.id = "row" + i;
-    tr.innerHTML = `
-      <td class="day-label">${GIORNI[i].slice(0,3)}</td>
+    tr.innerHTML = rigaGiorno(i);
+    tr.addEventListener("input",  () => segnaToccato(i));
+    tr.addEventListener("change", () => segnaToccato(i));
+    tbody.appendChild(tr);
+  }
+}
+
+function segnaToccato(i) {
+  tocc[i] = 1;
+  document.getElementById("row"+i).classList.add("toccato");
+  document.getElementById("stato"+i).textContent = "annulla";
+}
+
+// Riporta il giorno a "come al solito" (orario fisso).
+function annullaGiorno(i) {
+  if (!tocc[i]) return;
+  tocc[i] = 0;
+  const tr = document.getElementById("row"+i);
+  tr.classList.remove("toccato");
+  tr.innerHTML = rigaGiorno(i);
+}
+
+function rigaGiorno(i) {
+  return `
+      <td class="day-label">${GIORNI[i].slice(0,3)}<span class="giorno-stato" id="stato${i}" onclick="annullaGiorno(${i})">come al solito</span></td>
       <td class="chk-cell"><input type="checkbox" id="off${i}" onchange="onOffChange(${i})"></td>
       <td class="chk-cell"><input type="checkbox" id="pir${i}"></td>
       <td><input class="t" type="text" id="e1_${i}" value="00:00" placeholder="00:00"></td>
@@ -319,8 +356,6 @@ function buildGrid() {
       <td class="sep">→</td>
       <td><input class="t" type="text" id="u2_${i}" value="00:00" placeholder="00:00" disabled></td>
     `;
-    tbody.appendChild(tr);
-  }
 }
 
 function onOffChange(i) {
@@ -360,7 +395,8 @@ function leggiGriglia() {
     ferie: document.getElementById("chkFerie").checked ? 1 : 0,
     pir:   [], off: [],
     ent1: [], usc1: [],
-    ent2: [], usc2: []
+    ent2: [], usc2: [],
+    tocc: tocc.slice()
   };
   for (let i = 0; i < 7; i++) {
     d.pir.push(document.getElementById("pir"+i).checked ? 1 : 0);
@@ -382,6 +418,10 @@ async function inviaRichiesta() {
 
   if (!nome)      { mostraMsg("Sessione scaduta. Ricarica la pagina.", false); return; }
   if (!settimana) { mostraMsg("Inserisci la settimana.", false); return; }
+  if (!document.getElementById("chkFerie").checked && !tocc.some(v => v)) {
+    mostraMsg("Non hai cambiato nessun giorno: modifica almeno un giorno oppure spunta Ferie.", false);
+    return;
+  }
 
   const btn = document.getElementById("btnInvia");
   btn.disabled = true; btn.textContent = "Invio…";
@@ -430,11 +470,21 @@ async function caricaStoico(nome) {
         if (d.ferie) {
           rie = "🏖 Ferie intera settimana";
         } else {
-          const piri = (d.pir||[]).map((v,i)=>v?GIORNI[i].slice(0,3):null).filter(Boolean);
-          const offi = (d.off||[]).map((v,i)=>v?GIORNI[i].slice(0,3):null).filter(Boolean);
+          // Richieste nuove: solo i giorni cambiati (d.tocc). Quelle vecchie non lo hanno.
+          const cambiato = i => !d.tocc || d.tocc[i];
+          const piri = (d.pir||[]).map((v,i)=>v&&cambiato(i)?GIORNI[i].slice(0,3):null).filter(Boolean);
+          const offi = (d.off||[]).map((v,i)=>v&&cambiato(i)?GIORNI[i].slice(0,3):null).filter(Boolean);
+          const orari = [];
+          if (d.tocc) for (let i = 0; i < 7; i++) {
+            if (!d.tocc[i] || (d.off||[])[i]) continue;
+            let f = d.ent1[i] + "–" + d.usc1[i];
+            if (d.ent2[i] !== "00:00" || d.usc2[i] !== "00:00") f += " e " + d.ent2[i] + "–" + d.usc2[i];
+            orari.push(GIORNI[i].slice(0,3) + " " + (f === "00:00–24:00" ? "libero" : f));
+          }
           const parts = [];
           if (offi.length) parts.push("Riposo: " + offi.join(", "));
           if (piri.length) parts.push("PIR: " + piri.join(", "));
+          if (orari.length) parts.push("Orari: " + orari.join(", "));
           rie = parts.join(" · ") || "Disponibilità standard";
         }
       } catch(e) { rie = r.tipo || "—"; }
