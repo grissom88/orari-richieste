@@ -59,6 +59,26 @@ input.t:focus { outline: none; border-color: #4285f4; }
 input.t:disabled { background: #f0f0f0; color: #aaa; }
 .sep { color: #aaa; font-size: .8rem; padding: 0 2px; }
 
+/* Scelte in ordine (solo manager) */
+#boxScelte { display: none; border: 1px solid #d0d5dd; border-radius: 8px; padding: 14px; margin: 16px 0; }
+#boxScelte h3 { margin: 0 0 6px; color: #1c253a; }
+#boxScelte p { font-size: .84rem; color: #555; margin-bottom: 10px; }
+.giorni-scelte { display: flex; flex-wrap: wrap; gap: 6px; }
+.giorni-scelte button { border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; padding: 8px 12px; font-size: .85rem; cursor: pointer; }
+.giorni-scelte button.ha { background: #eaf2ff; border-color: #4285f4; font-weight: 600; }
+.giorni-scelte button.aperto { background: #1c253a; border-color: #1c253a; color: #fff; }
+#editScelte { display: none; margin-top: 14px; }
+.riga-scelta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: .88rem; }
+.riga-scelta b { min-width: 62px; }
+.riga-scelta select { width: 130px; margin: 0; }
+.riga-scelta input.t { margin: 0; }
+.orari-scelta { display: inline-flex; align-items: center; gap: 6px; }
+#esitoScelte { min-height: 20px; font-size: .86rem; margin: 8px 0; }
+.azioni-scelte { display: flex; gap: 8px; }
+.azioni-scelte button { border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; padding: 9px 14px; font-size: .88rem; cursor: pointer; }
+.azioni-scelte .conferma { background: #4285f4; border-color: #4285f4; color: #fff; font-weight: 600; }
+.azioni-scelte .conferma:disabled { background: #aaa; border-color: #aaa; cursor: default; }
+
 button.primary {
   background: #4285f4; color: #fff; border: none; border-radius: 7px;
   padding: 11px 28px; font-size: .95rem; cursor: pointer; font-weight: 600;
@@ -166,6 +186,23 @@ table.storico tr:last-child td { border-bottom: none; }
         </thead>
         <tbody id="gridBody"></tbody>
       </table>
+      </div>
+
+      <!-- Scelte in ordine: visibile solo ai manager -->
+      <div id="boxScelte">
+        <h3>Più scelte per lo stesso giorno</h3>
+        <p>Per un giorno puoi dare due o tre richieste, dalla preferita in giù: per esempio
+          1ª riposo, 2ª entro le 21:00. Tocca il giorno.</p>
+        <div class="giorni-scelte" id="giorniScelte"></div>
+        <div id="editScelte">
+          <div id="righeScelte"></div>
+          <p style="margin:4px 0 0">Per una notte scrivi la fine del mattino dopo, per esempio dalle 16:00 alle 06:30.</p>
+          <div id="esitoScelte"></div>
+          <div class="azioni-scelte">
+            <button type="button" class="conferma" id="btnConfermaScelte" onclick="confermaScelte()">Conferma</button>
+            <button type="button" onclick="chiudiScelte()">Chiudi</button>
+          </div>
+        </div>
       </div>
 
       <h3>Note aggiuntive (opzionale)</h3>
@@ -283,6 +320,10 @@ async function verificaPin() {
       document.getElementById("stepId").style.display   = "none";
       document.getElementById("stepForm").style.display = "block";
       document.getElementById("hdrSub").textContent = "Benvenuto/a, " + nome;
+      // Manager: scelte in ordine. Se il server non risponde la pagina resta quella di tutti.
+      let manager = false;
+      try { manager = (await sbRpc("wl_sono_manager", { p_codice: codice, p_nome: nome, p_pin: pin })) === true; } catch(e) {}
+      mostraBoxScelte(manager);
       caricaStoico(nome);
     } else {
       mostraMsg("PIN non corretto. Contatta il responsabile.", false);
@@ -300,6 +341,10 @@ async function verificaPin() {
 function cambiaUtente() {
   currentNome = "";
   currentPin  = "";
+  document.getElementById("chkFerie").checked = false;
+  buildGrid();
+  onFerieChange();
+  mostraBoxScelte(false);
   document.getElementById("selNome").value = "";
   document.getElementById("inpPin").value  = "";
   document.getElementById("stepId").style.display   = "block";
@@ -313,11 +358,15 @@ function cambiaUtente() {
 // tocc[i] = 1 se il dipendente ha cambiato quel giorno. Solo quei giorni vengono
 // applicati: gli altri restano come la sua disponibilità fissa (10/11/2026).
 let tocc = [0,0,0,0,0,0,0];
+// Scelte in ordine per giorno (solo manager), "" = nessuna: "OFF;00:00-21:00" (ScelteManager.vb).
+let scelte = ["","","","","","",""];
 
 function buildGrid() {
   const tbody = document.getElementById("gridBody");
   tbody.innerHTML = "";
   tocc = [0,0,0,0,0,0,0];
+  scelte = ["","","","","","",""];
+  chiudiScelte();
   for (let i = 0; i < 7; i++) {
     const tr = document.createElement("tr");
     tr.id = "row" + i;
@@ -338,12 +387,111 @@ function segnaToccato(i) {
 function annullaGiorno(i) {
   if (!tocc[i]) return;
   tocc[i] = 0;
+  scelte[i] = "";
+  if (giornoScelte === i) chiudiScelte(); else disegnaGiorniScelte();
   const tr = document.getElementById("row"+i);
   tr.classList.remove("toccato");
   tr.innerHTML = rigaGiorno(i);
 }
 
+// ── Scelte in ordine (manager) ─────────────────────────────
+let giornoScelte = -1;
+
+function mostraBoxScelte(si) {
+  document.getElementById("boxScelte").style.display = si ? "block" : "none";
+  chiudiScelte();
+}
+
+function disegnaGiorniScelte() {
+  document.getElementById("giorniScelte").innerHTML = GIORNI.map((g, i) =>
+    `<button type="button" id="gs${i}" class="${scelte[i] ? "ha" : ""}${i === giornoScelte ? " aperto" : ""}" onclick="apriScelte(${i})">${g.slice(0,3)}</button>`).join("");
+}
+
+function chiudiScelte() {
+  giornoScelte = -1;
+  document.getElementById("editScelte").style.display = "none";
+  disegnaGiorniScelte();
+}
+
+function apriScelte(i) {
+  giornoScelte = i;
+  const ora = scelte[i] ? scelte[i].split(";") : ["OFF"];
+  let html = "";
+  for (let k = 0; k < 3; k++) {
+    const s = ora[k] || "";
+    const p = s && s !== "OFF" ? s.split("-") : ["00:00", "24:00"];
+    html += `<div class="riga-scelta"><b>${k+1}ª scelta</b>
+      <select id="st${k}" onchange="aggiornaScelte()">
+        <option value="">–</option>
+        <option value="OFF"${s === "OFF" ? " selected" : ""}>Riposo</option>
+        <option value="T"${s && s !== "OFF" ? " selected" : ""}>Al lavoro</option>
+      </select>
+      <span class="orari-scelta" id="so${k}">dalle <input class="t" type="text" id="sd${k}" value="${p[0]}" oninput="aggiornaScelte()">
+        alle <input class="t" type="text" id="sa${k}" value="${p[1]}" oninput="aggiornaScelte()"></span></div>`;
+  }
+  document.getElementById("righeScelte").innerHTML = html;
+  document.getElementById("editScelte").style.display = "block";
+  disegnaGiorniScelte();
+  aggiornaScelte();
+}
+
+// "9" → "09:00", "21.30" → "21:30"; null se non è un'ora.
+function oraValida(t) {
+  const m = /^(\d{1,2})(?:[:.](\d{2}))?$/.exec((t || "").trim());
+  if (!m) return null;
+  const h = +m[1], mm = +(m[2] || 0);
+  if (mm > 59 || h > 24 || (h === 24 && mm > 0)) return null;
+  return String(h).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+}
+
+// Stesse regole del programma: due o tre scelte, orari validi, nessun doppione.
+function leggiScelte() {
+  const l = [];
+  for (let k = 0; k < 3; k++) {
+    const tipo = document.getElementById("st"+k).value;
+    document.getElementById("so"+k).style.display = tipo === "T" ? "inline-flex" : "none";
+    if (!tipo) continue;
+    let s = "OFF";
+    if (tipo === "T") {
+      const da = oraValida(document.getElementById("sd"+k).value), a = oraValida(document.getElementById("sa"+k).value);
+      if (!da || !a || da === "24:00" || da === a) return { errore: "Controlla gli orari della " + (k+1) + "ª scelta." };
+      s = da + "-" + a;
+    }
+    if (l.includes(s)) return { errore: "La stessa scelta è scritta due volte." };
+    l.push(s);
+  }
+  if (l.length < 2) return { errore: "Servono almeno due scelte." };
+  return { testo: l.join(";") };
+}
+
+function aggiornaScelte() {
+  const r = leggiScelte();
+  document.getElementById("btnConfermaScelte").disabled = !!r.errore;
+  document.getElementById("esitoScelte").textContent = r.errore || descriviScelte(r.testo);
+}
+
+function descriviScelte(testo) {
+  return testo.split(";").map((s, k) => {
+    const p = s.split("-");
+    const t = s === "OFF" ? "riposo" : s === "00:00-24:00" ? "qualsiasi turno"
+            : p[0] === "00:00" ? "entro le " + p[1] : "dalle " + p[0] + " alle " + p[1];
+    return (k+1) + "ª " + t;
+  }).join(", ");
+}
+
+function confermaScelte() {
+  const i = giornoScelte, r = leggiScelte();
+  if (i < 0 || r.errore) return;
+  scelte[i] = r.testo;
+  document.getElementById("row"+i).innerHTML = rigaGiorno(i);
+  segnaToccato(i);
+  chiudiScelte();
+}
+
 function rigaGiorno(i) {
+  if (scelte[i]) return `
+      <td class="day-label">${GIORNI[i].slice(0,3)}<span class="giorno-stato" id="stato${i}" onclick="annullaGiorno(${i})">annulla</span></td>
+      <td colspan="9">${escHtml(descriviScelte(scelte[i]))}</td>`;
   return `
       <td class="day-label">${GIORNI[i].slice(0,3)}<span class="giorno-stato" id="stato${i}" onclick="annullaGiorno(${i})">come al solito</span></td>
       <td class="chk-cell"><input type="checkbox" id="off${i}" onchange="onOffChange(${i})"></td>
@@ -398,7 +546,13 @@ function leggiGriglia() {
     ent2: [], usc2: [],
     tocc: tocc.slice()
   };
+  if (scelte.some(s => s)) d.scelte = scelte.slice();
   for (let i = 0; i < 7; i++) {
+    if (scelte[i]) {   // il giorno ha solo le scelte: il resto è libero
+      d.pir.push(0); d.off.push(0);
+      d.ent1.push("00:00"); d.usc1.push("24:00"); d.ent2.push("00:00"); d.usc2.push("00:00");
+      continue;
+    }
     d.pir.push(document.getElementById("pir"+i).checked ? 1 : 0);
     d.off.push(document.getElementById("off"+i).checked ? 1 : 0);
     d.ent1.push(document.getElementById("e1_"+i).value || "00:00");
@@ -474,9 +628,10 @@ async function caricaStoico(nome) {
           const cambiato = i => !d.tocc || d.tocc[i];
           const piri = (d.pir||[]).map((v,i)=>v&&cambiato(i)?GIORNI[i].slice(0,3):null).filter(Boolean);
           const offi = (d.off||[]).map((v,i)=>v&&cambiato(i)?GIORNI[i].slice(0,3):null).filter(Boolean);
-          const orari = [];
+          const orari = [], sceltiGiorni = [];
           if (d.tocc) for (let i = 0; i < 7; i++) {
             if (!d.tocc[i] || (d.off||[])[i]) continue;
+            if ((d.scelte||[])[i]) { sceltiGiorni.push(GIORNI[i].slice(0,3) + " " + descriviScelte(d.scelte[i])); continue; }
             let f = d.ent1[i] + "–" + d.usc1[i];
             if (d.ent2[i] !== "00:00" || d.usc2[i] !== "00:00") f += " e " + d.ent2[i] + "–" + d.usc2[i];
             orari.push(GIORNI[i].slice(0,3) + " " + (f === "00:00–24:00" ? "libero" : f));
@@ -485,6 +640,7 @@ async function caricaStoico(nome) {
           if (offi.length) parts.push("Riposo: " + offi.join(", "));
           if (piri.length) parts.push("PIR: " + piri.join(", "));
           if (orari.length) parts.push("Orari: " + orari.join(", "));
+          if (sceltiGiorni.length) parts.push("Scelte: " + sceltiGiorni.join("; "));
           rie = parts.join(" · ") || "Disponibilità standard";
         }
       } catch(e) { rie = r.tipo || "—"; }
