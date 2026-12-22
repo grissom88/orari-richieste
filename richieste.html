@@ -68,6 +68,8 @@ input.t:disabled { background: #f0f0f0; color: #aaa; }
 .giorni-scelte button.ha { background: #eaf2ff; border-color: #4285f4; font-weight: 600; }
 .giorni-scelte button.aperto { background: #1c253a; border-color: #1c253a; color: #fff; }
 #editScelte { display: none; margin-top: 14px; }
+.avviso-finestre { background: #f0f4ff; border-left: 4px solid #4285f4; border-radius: 5px;
+  padding: 9px 12px; font-size: .88rem; color: #1c253a; margin-bottom: 12px; }
 .riga-scelta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: .88rem; }
 .riga-scelta b { min-width: 62px; }
 .riga-scelta select { width: 130px; margin: 0; }
@@ -159,9 +161,13 @@ table.storico tr:last-child td { border-bottom: none; }
         <div>
           <label>Settimana dal (lunedì)</label>
           <input type="date" id="inpSettimana">
+          <select id="selSettimana" style="display:none" onchange="mostraScadenza()"></select>
         </div>
       </div>
       <span class="link-small" onclick="cambiaUtente()">← Cambia utente</span>
+      <div class="avviso-finestre" id="avvisoFinestre" style="display:none"></div>
+
+      <div id="corpoForm">
 
       <!-- Ferie -->
       <label class="ferie-banner" id="ferieBanner">
@@ -209,6 +215,7 @@ table.storico tr:last-child td { border-bottom: none; }
       <textarea id="inpNote" placeholder="Eventuali note per il responsabile…"></textarea>
 
       <button class="primary" id="btnInvia" onclick="inviaRichiesta()">Invia disponibilità</button>
+      </div>
     </div>
   </div>
 
@@ -324,6 +331,7 @@ async function verificaPin() {
       let manager = false;
       try { manager = (await sbRpc("wl_sono_manager", { p_codice: codice, p_nome: nome, p_pin: pin })) === true; } catch(e) {}
       mostraBoxScelte(manager);
+      await caricaFinestre();
       caricaStoico(nome);
     } else {
       mostraMsg("PIN non corretto. Contatta il responsabile.", false);
@@ -345,6 +353,7 @@ function cambiaUtente() {
   buildGrid();
   onFerieChange();
   mostraBoxScelte(false);
+  finestre = null;
   document.getElementById("selNome").value = "";
   document.getElementById("inpPin").value  = "";
   document.getElementById("stepId").style.display   = "block";
@@ -352,6 +361,47 @@ function cambiaUtente() {
   document.getElementById("hdrSub").textContent = "Inserisci la tua disponibilità per la settimana";
   document.getElementById("tblWrap").innerHTML = "<em style='color:#999;font-size:.86rem'>Accedi per vedere le tue richieste.</em>";
   document.getElementById("msgBox").style.display = "none";
+}
+
+// ── Settimane aperte ───────────────────────────────────────
+// Il responsabile apre e chiude le richieste per settimana (WeekLab, 22/12/2026). Se non ha impostato
+// niente, o il server non ha ancora la funzione, si sceglie la data come prima. Il blocco vero è sul server.
+let finestre = null;   // null = settimana libera
+
+const dataOra = t => new Date(t).toLocaleString("it-IT",
+  { timeZone: "Europe/Rome", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).replace(/,? (ore |alle ore )?(\d\d:\d\d)$/, " alle $2");
+function settimanaTesto(s) {
+  const [a, m, g] = s.split("-").map(Number), f = new Date(Date.UTC(a, m - 1, g + 6));
+  const p = n => String(n).padStart(2, "0");
+  return `${p(g)}/${p(m)} – ${p(f.getUTCDate())}/${p(f.getUTCMonth() + 1)}`;
+}
+
+async function caricaFinestre() {
+  let r = null;
+  try { r = await sbRpc("wl_finestre_richieste", { p_codice: codice, p_nome: currentNome, p_pin: currentPin }); } catch(e) {}
+  finestre = r && r.regolate ? r.finestre : null;
+  const sel = document.getElementById("selSettimana"), prima = sel.value;
+  const aperte = (finestre || []).filter(f => f.stato === "aperta");
+  document.getElementById("inpSettimana").style.display = finestre ? "none" : "";
+  sel.style.display = finestre ? "" : "none";
+  sel.disabled = !aperte.length;
+  sel.innerHTML = aperte.length ? aperte.map(f => `<option value="${f.settimana}">${settimanaTesto(f.settimana)}</option>`).join("")
+                                : `<option value="">Nessuna settimana aperta</option>`;
+  if (aperte.some(f => f.settimana === prima)) sel.value = prima;
+  document.getElementById("corpoForm").style.display = finestre && !aperte.length ? "none" : "";
+  mostraScadenza();
+}
+
+function mostraScadenza() {
+  const el = document.getElementById("avvisoFinestre");
+  el.style.display = finestre ? "block" : "none";
+  if (!finestre) return;
+  const scelta = finestre.find(f => f.settimana === document.getElementById("selSettimana").value);
+  const righe = [scelta ? "Per questa settimana puoi inviare fino a <strong>" + dataOra(scelta.chiude) + "</strong>."
+                        : "<strong>In questo momento le richieste sono chiuse.</strong>"];
+  finestre.filter(f => f.stato === "futura").sort((a, b) => a.apre < b.apre ? -1 : 1).slice(0, 3)
+    .forEach(f => righe.push("Settimana " + settimanaTesto(f.settimana) + ": si apre " + dataOra(f.apre) + "."));
+  el.innerHTML = righe.join("<br>");
 }
 
 // ── Griglia giorni ─────────────────────────────────────────
@@ -567,7 +617,7 @@ function leggiGriglia() {
 // ── Invia ──────────────────────────────────────────────────
 async function inviaRichiesta() {
   const nome      = currentNome;
-  const settimana = document.getElementById("inpSettimana").value;
+  const settimana = document.getElementById(finestre ? "selSettimana" : "inpSettimana").value;
   const note      = document.getElementById("inpNote").value.trim();
 
   if (!nome)      { mostraMsg("Sessione scaduta. Ricarica la pagina.", false); return; }
@@ -601,6 +651,7 @@ async function inviaRichiesta() {
   } catch(err) {
     mostraMsg(err.message || "Errore nell'invio. Riprova.", false);
     console.error(err);
+    await caricaFinestre();   // può essersi chiusa mentre la pagina era aperta
   } finally {
     btn.disabled = false; btn.textContent = "Invia disponibilità";
   }
